@@ -1,18 +1,5 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Body,
-  Patch,
-  Param,
-  Delete,
-  Query,
-  UseGuards,
-  Req,
-} from '@nestjs/common';
+import { Controller, Get, Query, UseGuards, Req } from '@nestjs/common';
 import { PaymentService } from './payment.service';
-import { CreatePaymentDto } from './dto/create-payment.dto';
-import { UpdatePaymentDto } from './dto/update-payment.dto';
 import type { UserRequest } from '../../interfaces/user-request.interface';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -68,6 +55,59 @@ export class PaymentController {
       supplyDesc,
       page,
       pageSize,
+    });
+  }
+
+  @Get('daychart')
+  @Roles(10)
+  dayChart(
+    @Req() req: UserRequest,
+    @Query('paymentDateFrom') paymentDateFrom?: string,
+    @Query('paymentDateTo') paymentDateTo?: string,
+  ) {
+    return this.paymentService.dayChart(req.user, {
+      paymentDateFrom,
+      paymentDateTo,
+      status: 'SUCCESS',
+    });
+  }
+
+  @Get('daychart/selectbranch')
+  @Roles(9)
+  dayChartSelectBranch(
+    @Req() req: UserRequest,
+    @Query('branchId') branchId?: string,
+    @Query('paymentDateFrom') paymentDateFrom?: string,
+    @Query('paymentDateTo') paymentDateTo?: string,
+  ) {
+    return this.paymentService.dayChart(req.user, {
+      branchId,
+      paymentDateFrom,
+      paymentDateTo,
+      status: 'SUCCESS',
+    });
+  }
+
+  @Get('monthchart')
+  @Roles(10)
+  monthChart(@Req() req: UserRequest, @Query('year') year?: number) {
+    return this.paymentService.monthChart(req.user, {
+      year,
+      status: 'SUCCESS',
+    });
+  }
+
+  @Get('monthchart/selectbranch')
+  @Roles(9)
+  monthChartSelectBranch(
+    @Req() req: UserRequest,
+    @Query('branchId') branchId?: string,
+    @Query('year') year?: number,
+  ) {
+    return this.paymentService.monthChart(req.user, {
+      branchId,
+      year,
+      status: 'SUCCESS',
     });
   }
 }
