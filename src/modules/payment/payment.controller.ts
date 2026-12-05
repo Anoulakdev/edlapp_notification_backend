@@ -110,4 +110,13 @@ export class PaymentController {
       status: 'SUCCESS',
     });
   }
+
+  @Get('branchchart')
+  @Roles(9)
+  branchChart(@Query('date') date?: string) {
+    return this.paymentService.branchChart({
+      date,
+      status: 'SUCCESS',
+    });
+  }
 }

@@ -1,5 +1,5 @@
+import axios from 'axios';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { externalApi } from '../../../utils/external-api';
 import { MemoryCache } from '../../../utils/cache.util';
 
 interface ApiVillage {
@@ -26,8 +26,14 @@ interface Village {
 async function fetchVillages(): Promise<Village[]> {
   // เรียก API ดึง departments
   try {
-    const response = await externalApi.get<ApiResponse>(
-      '/address-svc/village/village',
+    const addressUrl = process.env.URL_ADDRESS?.replace(/\/+$/, '');
+    if (!addressUrl) {
+      throw new Error('URL_ADDRESS is not configured in .env');
+    }
+
+    const response = await axios.get<ApiResponse>(
+      `${addressUrl}/address-svc/village/village`,
+      { timeout: 30000 },
     );
 
     const apiVillages = response.data?.data || [];

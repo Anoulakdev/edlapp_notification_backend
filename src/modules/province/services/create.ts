@@ -1,12 +1,12 @@
+import axios from 'axios';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { externalApi } from '../../../utils/external-api';
 
 interface ApiProvince {
   province_id: number;
   province_name: string;
   province_code: string;
   province_short: string;
-  branch_code: string;
+  branch_code?: string | null;
 }
 
 interface ApiResponse {
@@ -20,15 +20,21 @@ interface Province {
   province_name: string;
   province_code: string;
   province_short: string;
-  branch_code: string;
+  branch_code?: string | null;
 }
 
 // ฟังก์ชันดึงข้อมูล department
 async function fetchProvinces(): Promise<Province[]> {
   // เรียก API ดึง departments
   try {
-    const response = await externalApi.get<ApiResponse>(
-      '/address-svc/province/provinces',
+    const addressUrl = process.env.URL_ADDRESS?.replace(/\/+$/, '');
+    if (!addressUrl) {
+      throw new Error('URL_ADDRESS is not configured in .env');
+    }
+
+    const response = await axios.get<ApiResponse>(
+      `${addressUrl}/address-svc/province/provinces`,
+      { timeout: 30000 },
     );
 
     const apiProvinces = response.data?.data || [];
@@ -82,14 +88,14 @@ export async function createProvince(prisma: PrismaService) {
           province_name: d.province_name,
           province_code: d.province_code,
           province_short: d.province_short,
-          branch_code: d.branch_code,
+          ...(d.branch_code != null ? { branch_code: d.branch_code } : {}),
         },
         create: {
           id: d.id,
           province_name: d.province_name,
           province_code: d.province_code,
           province_short: d.province_short,
-          branch_code: d.branch_code,
+          branch_code: d.branch_code ?? '',
         },
       });
     }

@@ -1,5 +1,5 @@
+import axios from 'axios';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { externalApi } from '../../../utils/external-api';
 
 interface ApiDistrict {
   district_id: number;
@@ -25,8 +25,14 @@ interface District {
 async function fetchDistricts(): Promise<District[]> {
   // เรียก API ดึง departments
   try {
-    const response = await externalApi.get<ApiResponse>(
-      '/address-svc/district/district',
+    const addressUrl = process.env.URL_ADDRESS?.replace(/\/+$/, '');
+    if (!addressUrl) {
+      throw new Error('URL_ADDRESS is not configured in .env');
+    }
+
+    const response = await axios.get<ApiResponse>(
+      `${addressUrl}/address-svc/district/district`,
+      { timeout: 30000 },
     );
 
     const apiDistricts = response.data?.data || [];
