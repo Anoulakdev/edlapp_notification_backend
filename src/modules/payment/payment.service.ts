@@ -11,6 +11,10 @@ import {
   branchChartPayment,
   BranchChartPaymentOptions,
 } from './services/branchchart';
+import {
+  supplyChartPayment,
+  SupplyChartPaymentOptions,
+} from './services/supplychart';
 
 @Injectable()
 export class PaymentService {
@@ -34,5 +38,9 @@ export class PaymentService {
 
   branchChart(query: BranchChartPaymentOptions) {
     return branchChartPayment(this.prisma, query);
+  }
+
+  supplyChart(user: AuthUser, query: SupplyChartPaymentOptions) {
+    return supplyChartPayment(this.prisma, user, query);
   }
 }

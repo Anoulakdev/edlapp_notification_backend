@@ -119,4 +119,34 @@ export class PaymentController {
       status: 'SUCCESS',
     });
   }
+
+  @Get('supplychart')
+  @Roles(10)
+  supplyChart(
+    @Req() req: UserRequest,
+    @Query('paymentDateFrom') paymentDateFrom?: string,
+    @Query('paymentDateTo') paymentDateTo?: string,
+  ) {
+    return this.paymentService.supplyChart(req.user, {
+      paymentDateFrom,
+      paymentDateTo,
+      status: 'SUCCESS',
+    });
+  }
+
+  @Get('supplychart/selectbranch')
+  @Roles(9)
+  supplyChartSelectBranch(
+    @Req() req: UserRequest,
+    @Query('branchId') branchId?: string,
+    @Query('paymentDateFrom') paymentDateFrom?: string,
+    @Query('paymentDateTo') paymentDateTo?: string,
+  ) {
+    return this.paymentService.supplyChart(req.user, {
+      branchId,
+      paymentDateFrom,
+      paymentDateTo,
+      status: 'SUCCESS',
+    });
+  }
 }
