@@ -144,7 +144,7 @@ export async function emergencyReport(
     const skip = (page - 1) * limit;
     const take = limit;
 
-    const [data, total] = await Promise.all([
+    const [data, docAgg, addressAgg] = await Promise.all([
       prisma.emergencyDoc.findMany({
         where,
         orderBy: [{ emergencyDate: 'asc' }, { startTime: 'asc' }],
@@ -152,10 +152,26 @@ export async function emergencyReport(
         skip,
         take,
       }),
-      prisma.emergencyDoc.count({ where }),
+      prisma.emergencyDoc.aggregate({
+        where,
+        _count: { _all: true },
+        _sum: { useTime: true },
+      }),
+      prisma.emergencyAddress.aggregate({
+        where: { emergency: where },
+        _count: { _all: true },
+        _sum: { userCount: true },
+      }),
     ]);
 
+    const total = docAgg._count._all;
     const totalPages = Math.ceil(total / limit);
+    const summary = {
+      totalDocs: total,
+      totalUseTimeMinutes: docAgg._sum.useTime ?? 0,
+      totalVillages: addressAgg._count._all,
+      totalUsers: addressAgg._sum.userCount ?? 0,
+    };
 
     const mappedData = data.map((emergencyDoc) => {
       return {
@@ -174,6 +190,7 @@ export async function emergencyReport(
       page,
       limit,
       totalPages,
+      summary,
     };
   }
 

@@ -144,7 +144,7 @@ export async function turnoffReport(
     const skip = (page - 1) * limit;
     const take = limit;
 
-    const [data, total] = await Promise.all([
+    const [data, docAgg, addressAgg] = await Promise.all([
       prisma.turnoffDoc.findMany({
         where,
         orderBy: [{ startDate: 'asc' }, { startTime: 'asc' }],
@@ -152,10 +152,26 @@ export async function turnoffReport(
         skip,
         take,
       }),
-      prisma.turnoffDoc.count({ where }),
+      prisma.turnoffDoc.aggregate({
+        where,
+        _count: { _all: true },
+        _sum: { useTime: true },
+      }),
+      prisma.turnoffAddress.aggregate({
+        where: { turnoff: where },
+        _count: { _all: true },
+        _sum: { userCount: true },
+      }),
     ]);
 
+    const total = docAgg._count._all;
     const totalPages = Math.ceil(total / limit);
+    const summary = {
+      totalDocs: total,
+      totalUseTimeMinutes: docAgg._sum.useTime ?? 0,
+      totalVillages: addressAgg._count._all,
+      totalUsers: addressAgg._sum.userCount ?? 0,
+    };
 
     const mappedData = data.map((turnoff) => {
       return {
@@ -173,6 +189,7 @@ export async function turnoffReport(
       page,
       limit,
       totalPages,
+      summary,
     };
   }
 

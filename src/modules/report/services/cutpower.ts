@@ -143,7 +143,7 @@ export async function cutpowerReport(
     const skip = (page - 1) * limit;
     const take = limit;
 
-    const [data, total] = await Promise.all([
+    const [data, total, addressAgg] = await Promise.all([
       prisma.cutpowerDoc.findMany({
         where,
         orderBy: {
@@ -154,9 +154,19 @@ export async function cutpowerReport(
         take,
       }),
       prisma.cutpowerDoc.count({ where }),
+      prisma.cutpowerAddress.aggregate({
+        where: { cutpower: where },
+        _count: { _all: true },
+        _sum: { userCount: true },
+      }),
     ]);
 
     const totalPages = Math.ceil(total / limit);
+    const summary = {
+      totalDocs: total,
+      totalVillages: addressAgg._count._all,
+      totalUsers: addressAgg._sum.userCount ?? 0,
+    };
 
     const mappedData = data.map((cutpower) => {
       return {
@@ -175,6 +185,7 @@ export async function cutpowerReport(
       page,
       limit,
       totalPages,
+      summary,
     };
   }
 

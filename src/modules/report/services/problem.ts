@@ -127,7 +127,7 @@ export async function problemReport(
     const skip = (page - 1) * limit;
     const take = limit;
 
-    const [data, total] = await Promise.all([
+    const [data, total, assignAgg, distinctVillages] = await Promise.all([
       prisma.problemDoc.findMany({
         where,
         orderBy: {
@@ -138,9 +138,30 @@ export async function problemReport(
         take,
       }),
       prisma.problemDoc.count({ where }),
+      prisma.problemAssign.aggregate({
+        where: { problem: where },
+        _sum: {
+          sendTime: true,
+          receiveTime: true,
+          activeTime: true,
+        },
+      }),
+      prisma.problemDoc.groupBy({
+        by: ['villageId'],
+        where,
+      }),
     ]);
 
     const totalPages = Math.ceil(total / limit);
+    const totalUseTimeMinutes =
+      (assignAgg._sum.sendTime ?? 0) +
+      (assignAgg._sum.receiveTime ?? 0) +
+      (assignAgg._sum.activeTime ?? 0);
+    const summary = {
+      totalDocs: total,
+      uniqueVillages: distinctVillages.length,
+      totalUseTimeMinutes,
+    };
 
     const mappedData = data.map((problemDoc) => {
       const sendTime = Number(problemDoc.problemAssigns?.sendTime || 0);
@@ -164,6 +185,7 @@ export async function problemReport(
       page,
       limit,
       totalPages,
+      summary,
     };
   }
 

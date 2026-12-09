@@ -145,7 +145,7 @@ export async function registermeterReport(
     const skip = (page - 1) * limit;
     const take = limit;
 
-    const [data, total] = await Promise.all([
+    const [data, total, distinctVillages] = await Promise.all([
       prisma.registerMeter.findMany({
         where,
         orderBy: {
@@ -156,9 +156,17 @@ export async function registermeterReport(
         take,
       }),
       prisma.registerMeter.count({ where }),
+      prisma.registerMeter.groupBy({
+        by: ['villageId'],
+        where,
+      }),
     ]);
 
     const totalPages = Math.ceil(total / limit);
+    const summary = {
+      totalDocs: total,
+      uniqueVillages: distinctVillages.length,
+    };
 
     const mappedData = data.map((registerMeter) => {
       return {
@@ -178,6 +186,7 @@ export async function registermeterReport(
       page,
       limit,
       totalPages,
+      summary,
     };
   }
 
