@@ -9,6 +9,8 @@ export class findAllActivityOptions {
   search?: string;
   startDate?: string;
   endDate?: string;
+  categoryActId?: number;
+  selectShareId?: number;
 }
 
 export async function findAllActivity(
@@ -34,6 +36,24 @@ export async function findAllActivity(
     };
   }
 
+  if (options.categoryActId) {
+    const categoryId = Number(options.categoryActId);
+    if (!Number.isNaN(categoryId)) {
+      where.categoryActId = categoryId;
+    }
+  }
+
+  if (options.selectShareId) {
+    const shareId = Number(options.selectShareId);
+    if (!Number.isNaN(shareId)) {
+      where.shareActivities = {
+        some: {
+          selectShareId: shareId,
+        },
+      };
+    }
+  }
+
   if (options.search) {
     const searchLower = options.search.trim();
     if (searchLower) {
@@ -41,9 +61,18 @@ export async function findAllActivity(
         { title: { contains: searchLower, mode: 'insensitive' } },
         { content: { contains: searchLower, mode: 'insensitive' } },
         { location: { contains: searchLower, mode: 'insensitive' } },
+        {
+          categoryAct: {
+            name: { contains: searchLower, mode: 'insensitive' },
+          },
+        },
       ];
       const searchNum = Number(searchLower);
-      if (!isNaN(searchNum)) {
+      if (
+        Number.isInteger(searchNum) &&
+        searchNum > 0 &&
+        searchNum <= 2147483647
+      ) {
         searchOr.push({ id: searchNum });
       }
       andFilters.push({ OR: searchOr });
@@ -54,10 +83,37 @@ export async function findAllActivity(
     where.AND = andFilters;
   }
 
-  const page = options.page ? Number(options.page) : undefined;
-  const limit = options.limit ? Number(options.limit) : undefined;
+  const rawPage = options.page !== undefined ? Number(options.page) : undefined;
+  const rawLimit =
+    options.limit !== undefined ? Number(options.limit) : undefined;
+  const hasPagination =
+    rawPage !== undefined &&
+    rawLimit !== undefined &&
+    Number.isFinite(rawPage) &&
+    Number.isFinite(rawLimit);
+  const page = hasPagination ? Math.max(1, Math.trunc(rawPage)) : undefined;
+  const limit = hasPagination
+    ? Math.min(100, Math.max(1, Math.trunc(rawLimit)))
+    : undefined;
 
   const include = {
+    categoryAct: {
+      select: {
+        id: true,
+        name: true,
+        actived: true,
+      },
+    },
+    shareActivities: {
+      include: {
+        selectShare: {
+          select: {
+            id: true,
+            name: true,
+          },
+        },
+      },
+    },
     createdBy: {
       select: {
         id: true,
@@ -74,12 +130,28 @@ export async function findAllActivity(
     },
   };
 
-  const mapActivityItem = (activity: any) => ({
+  const orderBy: Prisma.ActivityOrderByWithRelationInput[] = [
+    { startDate: { sort: 'desc', nulls: 'last' } },
+    { createdAt: 'desc' },
+  ];
+
+  const mapActivityItem = <
+    T extends {
+      startDate: Date | null;
+      endDate: Date | null;
+      createdAt: Date;
+      updatedAt: Date;
+    },
+  >(
+    activity: T,
+  ) => ({
     ...activity,
-    startDate: moment(activity.startDate)
-      .tz('Asia/Vientiane')
-      .format('YYYY-MM-DD'),
-    endDate: moment(activity.endDate).tz('Asia/Vientiane').format('YYYY-MM-DD'),
+    startDate: activity.startDate
+      ? moment(activity.startDate).tz('Asia/Vientiane').format('YYYY-MM-DD')
+      : null,
+    endDate: activity.endDate
+      ? moment(activity.endDate).tz('Asia/Vientiane').format('YYYY-MM-DD')
+      : null,
     createdAt: moment(activity.createdAt).tz('Asia/Vientiane').format(),
     updatedAt: moment(activity.updatedAt).tz('Asia/Vientiane').format(),
   });
@@ -91,9 +163,7 @@ export async function findAllActivity(
     const [data, total] = await Promise.all([
       prisma.activity.findMany({
         where,
-        orderBy: {
-          startDate: 'desc',
-        },
+        orderBy,
         include,
         skip,
         take,
@@ -114,9 +184,7 @@ export async function findAllActivity(
 
   const activities = await prisma.activity.findMany({
     where,
-    orderBy: {
-      startDate: 'desc',
-    },
+    orderBy,
     include,
   });
 

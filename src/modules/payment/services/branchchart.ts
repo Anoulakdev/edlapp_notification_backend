@@ -1,10 +1,17 @@
-import { HttpException, HttpStatus } from '@nestjs/common';
-import http from 'http';
-import https from 'https';
 import axios from 'axios';
 import moment from 'moment';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { selectBranch } from '../../branch/services/selectBranch';
+import {
+  ExternalPaymentApiResponse,
+  fetchPageWithRetry,
+  getPaymentApiConfig,
+  handlePaymentApiError,
+  normalizeDateInput,
+  parseAmount,
+  paymentHttpClient,
+  pruneExpiringCache,
+} from './payment-shared';
 
 export interface BranchChartPaymentOptions {
   date?: string;
@@ -34,14 +41,10 @@ interface BranchOption {
 }
 
 interface ExternalPaymentItem {
+  payment_id?: number;
   paid_amount?: number | string | null;
   province_id?: number | string | null;
   provinceId?: number | string | null;
-}
-
-interface ExternalPaymentApiResponse {
-  items?: ExternalPaymentItem[];
-  totalCount?: number | string;
 }
 
 interface CachedBranchChart {
@@ -50,47 +53,15 @@ interface CachedBranchChart {
   ttl: number;
 }
 
-const paymentHttpClient = axios.create({
-  httpAgent: new http.Agent({ keepAlive: true, maxSockets: 20 }),
-  httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 20 }),
-  timeout: 30000,
-});
-
 const chartCache = new Map<string, CachedBranchChart>();
 const inFlightRequests = new Map<string, Promise<BranchChartPaymentResponse>>();
 
 const TODAY_CACHE_TTL = 60 * 1000; // 60 seconds for today/future dates
 const PAST_CACHE_TTL = 10 * 60 * 1000; // 10 minutes for historical dates
+const MAX_CACHE_ENTRIES = 200;
 const PAGE_SIZE = 100;
 const BATCH_SIZE = 10;
 const MAX_PAGES = 200; // Up to 20,000 transactions per day
-
-const parseAmount = (val: unknown): number => {
-  if (val === null || val === undefined) return 0;
-  const clean = typeof val === 'string' ? val.replace(/,/g, '').trim() : val;
-  const num = Number(clean);
-  return isNaN(num) ? 0 : num;
-};
-
-/**
- * Validates and normalizes date input to YYYY-MM-DD. Defaults to today if omitted.
- */
-function normalizeDate(dateInput?: string): string {
-  if (!dateInput || !String(dateInput).trim()) {
-    return moment().format('YYYY-MM-DD');
-  }
-
-  const trimmed = String(dateInput).trim();
-  const parsed = moment(trimmed, ['YYYY-MM-DD', 'DD/MM/YYYY'], true);
-  if (!parsed.isValid()) {
-    throw new HttpException(
-      'Invalid date format. Expected YYYY-MM-DD',
-      HttpStatus.BAD_REQUEST,
-    );
-  }
-
-  return parsed.format('YYYY-MM-DD');
-}
 
 /**
  * Builds an ordered map of all branches (from selectBranch) initialized to 0.
@@ -114,20 +85,26 @@ function buildBranchMap(
 }
 
 /**
- * Aggregates a batch of payment items directly into branchMap to minimize memory usage.
+ * Aggregates a batch of payment items directly into branchMap (deduplicating by payment_id).
  */
 function aggregateItems(
   items: ExternalPaymentItem[],
   branchMap: Map<number, BranchSummaryItem>,
+  seenIds: Set<number>,
 ): { amountSum: number; txCount: number } {
   let amountSum = 0;
   let txCount = 0;
 
   for (const item of items) {
+    if (item.payment_id !== undefined && item.payment_id !== null) {
+      if (seenIds.has(item.payment_id)) continue;
+      seenIds.add(item.payment_id);
+    }
+
     const amount = parseAmount(item.paid_amount);
     const provId = Number(item.province_id ?? item.provinceId);
 
-    if (!provId || isNaN(provId)) continue;
+    if (!provId || Number.isNaN(provId)) continue;
 
     const entry = branchMap.get(provId);
     if (entry) {
@@ -151,34 +128,6 @@ function aggregateItems(
   return { amountSum, txCount };
 }
 
-/**
- * Fetches a single page with 1 automatic retry on transient failure.
- */
-async function fetchPageWithRetry(
-  url: string,
-  params: Record<string, string | number>,
-  headers: Record<string, string>,
-): Promise<{ items: ExternalPaymentItem[]; failed: boolean }> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const res = await paymentHttpClient.get<ExternalPaymentApiResponse>(url, {
-        params,
-        headers,
-        timeout: 15000,
-      });
-      return {
-        items: Array.isArray(res.data?.items) ? res.data.items : [],
-        failed: false,
-      };
-    } catch {
-      if (attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      }
-    }
-  }
-  return { items: [], failed: true };
-}
-
 function storeCache(
   cacheKey: string,
   data: BranchChartPaymentResponse,
@@ -186,15 +135,7 @@ function storeCache(
 ) {
   const now = Date.now();
   chartCache.set(cacheKey, { data, cachedAt: now, ttl });
-
-  // Periodic cache cleanup
-  if (chartCache.size > 200) {
-    for (const [k, v] of chartCache.entries()) {
-      if (now - v.cachedAt >= v.ttl) {
-        chartCache.delete(k);
-      }
-    }
-  }
+  pruneExpiringCache(chartCache, MAX_CACHE_ENTRIES, TODAY_CACHE_TTL, now);
 }
 
 /**
@@ -205,27 +146,12 @@ export async function branchChartPayment(
   prisma: PrismaService,
   query: BranchChartPaymentOptions = {},
 ): Promise<BranchChartPaymentResponse> {
-  const url = process.env.URL_PAYMENT_API;
-  const token = process.env.PAYMENT_TOKEN;
-
-  if (!url) {
-    throw new HttpException(
-      'URL_PAYMENT_API is not configured in .env',
-      HttpStatus.INTERNAL_SERVER_ERROR,
-    );
-  }
-
-  if (!token) {
-    throw new HttpException(
-      'PAYMENT_TOKEN is not configured in .env',
-      HttpStatus.INTERNAL_SERVER_ERROR,
-    );
-  }
+  const { url, headers } = getPaymentApiConfig();
 
   // Validate & normalize target date (defaults to today)
-  const targetDate = normalizeDate(query.date);
-  const status = query.status !== undefined ? query.status : 'SUCCESS';
   const todayStr = moment().format('YYYY-MM-DD');
+  const targetDate = normalizeDateInput(query.date, todayStr);
+  const status = query.status !== undefined ? query.status : 'SUCCESS';
   const cacheTtl = targetDate < todayStr ? PAST_CACHE_TTL : TODAY_CACHE_TTL;
 
   // Cache lookup
@@ -253,18 +179,17 @@ export async function branchChartPayment(
       baseParams.status = status;
     }
 
-    const headers = {
-      Authorization: `Bearer ${token}`,
-    };
-
     // Fetch branches and page 1 in parallel
     const [branchesResult, firstPageResult] = await Promise.allSettled([
       selectBranch(prisma) as Promise<BranchOption[]>,
-      paymentHttpClient.get<ExternalPaymentApiResponse>(url, {
-        params: baseParams,
-        headers,
-        timeout: 30000,
-      }),
+      paymentHttpClient.get<ExternalPaymentApiResponse<ExternalPaymentItem>>(
+        url,
+        {
+          params: baseParams,
+          headers,
+          timeout: 30000,
+        },
+      ),
     ]);
 
     if (branchesResult.status === 'rejected') {
@@ -287,32 +212,7 @@ export async function branchChartPayment(
         return emptyResult;
       }
 
-      if (axios.isAxiosError(error)) {
-        console.error(
-          'Error in branchChartPayment from external API:',
-          error.response?.data || error.message,
-        );
-
-        if (error.response) {
-          const errBody =
-            (error.response.data as string | Record<string, unknown>) ||
-            'Failed to fetch transaction data';
-          throw new HttpException(
-            errBody,
-            error.response.status || HttpStatus.BAD_REQUEST,
-          );
-        }
-
-        throw new HttpException(
-          error.message || 'Internal Server Error',
-          HttpStatus.INTERNAL_SERVER_ERROR,
-        );
-      }
-
-      const message =
-        error instanceof Error ? error.message : 'Internal Server Error';
-      console.error('Error in branchChartPayment:', message);
-      throw new HttpException(message, HttpStatus.INTERNAL_SERVER_ERROR);
+      handlePaymentApiError(error, 'branchChartPayment');
     }
 
     const firstResponse = firstPageResult.value;
@@ -327,10 +227,11 @@ export async function branchChartPayment(
 
     // Initialize summary map for all branches and aggregate page 1 immediately
     const branchMap = buildBranchMap(branches);
+    const seenIds = new Set<number>();
     let totalAmountSum = 0;
     let totalTransactions = 0;
 
-    const firstAgg = aggregateItems(firstItems, branchMap);
+    const firstAgg = aggregateItems(firstItems, branchMap, seenIds);
     totalAmountSum += firstAgg.amountSum;
     totalTransactions += firstAgg.txCount;
 
@@ -356,10 +257,11 @@ export async function branchChartPayment(
 
         for (let p = startPage; p <= endPage; p++) {
           pagePromises.push(
-            fetchPageWithRetry(
+            fetchPageWithRetry<ExternalPaymentItem>(
               url,
               { ...baseParams, page: p, pageSize: PAGE_SIZE },
               headers,
+              300,
             ),
           );
         }
@@ -370,7 +272,7 @@ export async function branchChartPayment(
             hasIncompleteData = true;
             continue;
           }
-          const agg = aggregateItems(pageRes.items, branchMap);
+          const agg = aggregateItems(pageRes.items, branchMap, seenIds);
           totalAmountSum += agg.amountSum;
           totalTransactions += agg.txCount;
         }

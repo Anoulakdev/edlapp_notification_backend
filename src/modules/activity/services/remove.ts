@@ -1,17 +1,39 @@
 import { PrismaService } from '../../../prisma/prisma.service';
-import { HttpStatus, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpStatus,
+  NotFoundException,
+} from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 
 export async function removeActivity(prisma: PrismaService, id: number) {
   const activity = await prisma.activity.findUnique({
     where: { id },
+    include: {
+      _count: {
+        select: {
+          shareContents: true,
+        },
+      },
+    },
   });
   if (!activity) throw new NotFoundException('activity not found');
 
-  await prisma.activity.delete({
-    where: { id },
-  });
+  if (activity._count.shareContents > 0) {
+    throw new BadRequestException(
+      'Cannot delete activity because it already has share records',
+    );
+  }
+
+  await prisma.$transaction([
+    prisma.shareActivity.deleteMany({
+      where: { activityId: id },
+    }),
+    prisma.activity.delete({
+      where: { id },
+    }),
+  ]);
 
   if (activity.actFile) {
     const filePath = path.resolve(

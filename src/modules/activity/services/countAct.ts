@@ -9,6 +9,11 @@ export async function countAct(prisma: PrismaService) {
       endDate: {
         gte: todayStart,
       },
+      shareActivities: {
+        some: {
+          selectShareId: 1,
+        },
+      },
     },
   });
 

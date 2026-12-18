@@ -1,9 +1,9 @@
 import { PrismaService } from '../../../prisma/prisma.service';
-// import { AuthUser } from '../../../interfaces/auth-user.interface';
 import { UpdateActivityDto } from '../dto/update-activity.dto';
 import { NotFoundException } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
+import { broadcastActivityFCM } from './create';
 
 export async function updateActivity(
   prisma: PrismaService,
@@ -12,8 +12,34 @@ export async function updateActivity(
 ) {
   const activity = await prisma.activity.findUnique({
     where: { id },
+    include: {
+      shareActivities: {
+        select: {
+          selectShareId: true,
+        },
+      },
+    },
   });
-  if (!activity) throw new NotFoundException('activity not found');
+  if (!activity) {
+    if (updateActivityDto.actFile) {
+      const uploadedPath = path.resolve(
+        process.env.UPLOAD_BASE_PATH || '',
+        'activity',
+        updateActivityDto.actFile,
+      );
+      try {
+        await fs.promises.access(uploadedPath, fs.constants.F_OK);
+        await fs.promises.unlink(uploadedPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    throw new NotFoundException('activity not found');
+  }
+
+  const hadShare1 = activity.shareActivities.some(
+    (sa) => sa.selectShareId === 1,
+  );
 
   const oldFile = activity.actFile || '';
   const isNewFile = Boolean(
@@ -23,6 +49,11 @@ export async function updateActivity(
   if (!isNewFile) {
     updateActivityDto.actFile = oldFile;
   }
+
+  const uniqueShareIds =
+    updateActivityDto.selectShareIds !== undefined
+      ? [...new Set(updateActivityDto.selectShareIds)]
+      : undefined;
 
   try {
     const updated = await prisma.activity.update({
@@ -38,19 +69,58 @@ export async function updateActivity(
             : undefined,
         location:
           updateActivityDto.location !== undefined
-            ? updateActivityDto.location
+            ? updateActivityDto.location || null
             : undefined,
-        startDate: updateActivityDto.startDate
-          ? new Date(updateActivityDto.startDate)
-          : undefined,
-        endDate: updateActivityDto.endDate
-          ? new Date(updateActivityDto.endDate)
-          : undefined,
+        startDate:
+          updateActivityDto.startDate !== undefined
+            ? updateActivityDto.startDate
+              ? new Date(updateActivityDto.startDate)
+              : null
+            : undefined,
+        endDate:
+          updateActivityDto.endDate !== undefined
+            ? updateActivityDto.endDate
+              ? new Date(updateActivityDto.endDate)
+              : null
+            : undefined,
         actFile: updateActivityDto.actFile,
         facebookLink:
           updateActivityDto.facebookLink !== undefined
             ? updateActivityDto.facebookLink || null
             : undefined,
+        categoryActId:
+          updateActivityDto.categoryActId !== undefined
+            ? updateActivityDto.categoryActId
+            : undefined,
+        ...(uniqueShareIds !== undefined
+          ? {
+              shareActivities: {
+                deleteMany: {},
+                create: uniqueShareIds.map((selectShareId) => ({
+                  selectShareId,
+                })),
+              },
+            }
+          : {}),
+      },
+      include: {
+        categoryAct: {
+          select: {
+            id: true,
+            name: true,
+            actived: true,
+          },
+        },
+        shareActivities: {
+          include: {
+            selectShare: {
+              select: {
+                id: true,
+                name: true,
+              },
+            },
+          },
+        },
       },
     });
 
@@ -64,9 +134,23 @@ export async function updateActivity(
       try {
         await fs.promises.access(oldFilePath, fs.constants.F_OK);
         await fs.promises.unlink(oldFilePath);
-      } catch (fsErr) {
+      } catch {
         // Old file might not exist on disk, ignore
       }
+    }
+
+    const hasShare1 = updated.shareActivities.some(
+      (sa) => sa.selectShare.id === 1,
+    );
+
+    if (!hadShare1 && hasShare1) {
+      setImmediate(() => {
+        broadcastActivityFCM(updated.id, updated.title, updated.content).catch(
+          (err) => {
+            console.error('[Activity FCM] Unhandled background error:', err);
+          },
+        );
+      });
     }
 
     return updated;

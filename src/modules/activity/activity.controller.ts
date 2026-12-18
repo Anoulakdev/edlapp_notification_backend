@@ -12,6 +12,7 @@ import {
   BadRequestException,
   UseGuards,
   Query,
+  ParseIntPipe,
 } from '@nestjs/common';
 import { ActivityService } from './activity.service';
 import { CreateActivityDto } from './dto/create-activity.dto';
@@ -60,6 +61,8 @@ export class ActivityController {
     @Query('search') search?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('categoryActId') categoryActId?: number,
+    @Query('selectShareId') selectShareId?: number,
   ) {
     return this.activityService.findAll(req.user, {
       page,
@@ -67,6 +70,8 @@ export class ActivityController {
       search,
       startDate,
       endDate,
+      categoryActId,
+      selectShareId,
     });
   }
 
@@ -76,29 +81,34 @@ export class ActivityController {
     return this.activityService.countAct();
   }
 
+  @Get('selectactivity')
+  selectActivity(@Query('selectShareId') selectShareId?: number) {
+    return this.activityService.selectActivity(selectShareId);
+  }
+
   @Get(':id')
   @Roles(7, 8)
-  findOne(@Param('id') id: string) {
-    return this.activityService.findOne(+id);
+  findOne(@Param('id', ParseIntPipe) id: number) {
+    return this.activityService.findOne(id);
   }
 
   @Put(':id')
   @UseInterceptors(FileInterceptor('actFile', multerConfig('activity')))
   @Roles(8)
   update(
-    @Param('id') id: string,
+    @Param('id', ParseIntPipe) id: number,
     @UploadedFile() actFile: Express.Multer.File,
     @Body() updateActivityDto: UpdateActivityDto,
   ) {
     if (actFile) {
       updateActivityDto.actFile = actFile.filename;
     }
-    return this.activityService.update(+id, updateActivityDto);
+    return this.activityService.update(id, updateActivityDto);
   }
 
   @Delete(':id')
   @Roles(8)
-  remove(@Param('id') id: string) {
-    return this.activityService.remove(+id);
+  remove(@Param('id', ParseIntPipe) id: number) {
+    return this.activityService.remove(id);
   }
 }

@@ -9,6 +9,7 @@ import { findOneActivity } from './services/findone';
 import { updateActivity } from './services/update';
 import { removeActivity } from './services/remove';
 import { countAct } from './services/countAct';
+import { selectActivity } from './services/selectActivity';
 
 @Injectable()
 export class ActivityService {
@@ -28,6 +29,10 @@ export class ActivityService {
 
   countAct() {
     return countAct(this.prisma);
+  }
+
+  selectActivity(selectShareId?: number) {
+    return selectActivity(this.prisma, selectShareId);
   }
 
   findOne(id: number) {

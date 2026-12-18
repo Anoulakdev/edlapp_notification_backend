@@ -1,10 +1,14 @@
-import { HttpException, HttpStatus } from '@nestjs/common';
-import http from 'http';
-import https from 'https';
-import axios from 'axios';
 import moment from 'moment';
-import { PrismaService } from '../../../prisma/prisma.service';
 import { AuthUser } from '../../../interfaces/auth-user.interface';
+import {
+  getPaymentApiConfig,
+  handlePaymentApiError,
+  normalizeDateInput,
+  parseAmount,
+  pruneExpiringCache,
+  resolveTargetProvinces,
+  streamProvincePages,
+} from './payment-shared';
 
 export const SUPPLY_TYPES: {
   id: number;
@@ -62,14 +66,10 @@ export interface SupplyChartPaymentResponse {
 }
 
 interface ExternalPaymentItem {
+  payment_id?: number;
   paid_amount?: number | string | null;
   supply_desc?: string | number | null;
   supplyDesc?: string | number | null;
-}
-
-interface ExternalPaymentApiResponse {
-  items?: ExternalPaymentItem[];
-  totalCount?: number | string;
 }
 
 interface CachedSupplyChart {
@@ -78,27 +78,15 @@ interface CachedSupplyChart {
   ttl: number;
 }
 
-const paymentHttpClient = axios.create({
-  httpAgent: new http.Agent({ keepAlive: true, maxSockets: 20 }),
-  httpsAgent: new https.Agent({ keepAlive: true, maxSockets: 20 }),
-  timeout: 30000,
-});
-
 const chartCache = new Map<string, CachedSupplyChart>();
 const inFlightRequests = new Map<string, Promise<SupplyChartPaymentResponse>>();
 
 const CURRENT_CACHE_TTL = 60 * 1000; // 60 seconds
 const PAST_CACHE_TTL = 10 * 60 * 1000; // 10 minutes for historical ranges
+const MAX_CACHE_ENTRIES = 200;
 const PAGE_SIZE = 100;
 const BATCH_SIZE = 10;
 const MAX_PAGES = 200; // Up to 20,000 transactions
-
-const parseAmount = (val: unknown): number => {
-  if (val === null || val === undefined) return 0;
-  const clean = typeof val === 'string' ? val.replace(/,/g, '').trim() : val;
-  const num = Number(clean);
-  return isNaN(num) ? 0 : num;
-};
 
 /**
  * Resolves supply_desc (either numeric ID "1".."10" or Lao name) to supply ID 1..10.
@@ -140,240 +128,102 @@ function initSupplyMap(): Map<number, SupplySummaryItem> {
 }
 
 /**
- * Aggregates a batch of payment items directly into supplyMap.
- */
-function aggregateItems(
-  items: ExternalPaymentItem[],
-  supplyMap: Map<number, SupplySummaryItem>,
-): { amountSum: number; txCount: number } {
-  let amountSum = 0;
-  let txCount = 0;
-
-  for (const item of items) {
-    const amount = parseAmount(item.paid_amount);
-    const supplyId = resolveSupplyId(item.supply_desc ?? item.supplyDesc);
-
-    if (!supplyId) continue;
-
-    const entry = supplyMap.get(supplyId);
-    if (entry) {
-      entry.totalAmount += amount;
-      entry.transactionCount += 1;
-      amountSum += amount;
-      txCount += 1;
-    }
-  }
-
-  return { amountSum, txCount };
-}
-
-/**
- * Fetches a single page with 1 automatic retry on transient failure.
- */
-async function fetchPageWithRetry(
-  url: string,
-  params: Record<string, string | number>,
-  headers: Record<string, string>,
-): Promise<{ items: ExternalPaymentItem[]; failed: boolean }> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const res = await paymentHttpClient.get<ExternalPaymentApiResponse>(url, {
-        params,
-        headers,
-        timeout: 15000,
-      });
-      return {
-        items: Array.isArray(res.data?.items) ? res.data.items : [],
-        failed: false,
-      };
-    } catch {
-      if (attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      }
-    }
-  }
-  return { items: [], failed: true };
-}
-
-function storeCache(
-  cacheKey: string,
-  data: SupplyChartPaymentResponse,
-  ttl: number,
-) {
-  const now = Date.now();
-  chartCache.set(cacheKey, { data, cachedAt: now, ttl });
-
-  if (chartCache.size > 200) {
-    for (const [k, v] of chartCache.entries()) {
-      if (now - v.cachedAt >= v.ttl) {
-        chartCache.delete(k);
-      }
-    }
-  }
-}
-
-/**
  * Summarizes payment amounts broken down by the 10 electricity supply types (supplyDesc 1..10)
  * for a given branch and date range.
+ * When Role 10 user.branchId is 19 or 20, merges both province_id 19 and 20.
  */
 export async function supplyChartPayment(
-  prisma: PrismaService,
-  userOrQuery?: AuthUser | SupplyChartPaymentOptions,
-  queryOptions?: SupplyChartPaymentOptions,
+  user?: AuthUser,
+  query: SupplyChartPaymentOptions = {},
 ): Promise<SupplyChartPaymentResponse> {
-  let user: AuthUser | undefined;
-  let query: SupplyChartPaymentOptions = {};
+  const { url, headers } = getPaymentApiConfig();
 
-  if (userOrQuery && 'id' in userOrQuery && 'roleId' in userOrQuery) {
-    user = userOrQuery;
-    query = queryOptions || {};
-  } else if (userOrQuery) {
-    query = userOrQuery;
-  }
+  const { targetProvinceIds, responseBranchId, provinceKey } =
+    resolveTargetProvinces(user, query.branchId);
 
-  const url = process.env.URL_PAYMENT_API;
-  const token = process.env.PAYMENT_TOKEN;
+  // Resolve & validate dates: default to current month start and today if omitted
+  const todayStr = moment().format('YYYY-MM-DD');
+  const monthStartStr = moment().startOf('month').format('YYYY-MM-DD');
+  let fromDate = normalizeDateInput(query.paymentDateFrom, monthStartStr);
+  let toDate = normalizeDateInput(query.paymentDateTo, todayStr);
 
-  if (!url) {
-    throw new HttpException(
-      'URL_PAYMENT_API is not configured in .env',
-      HttpStatus.INTERNAL_SERVER_ERROR,
-    );
-  }
-
-  if (!token) {
-    throw new HttpException(
-      'PAYMENT_TOKEN is not configured in .env',
-      HttpStatus.INTERNAL_SERVER_ERROR,
-    );
-  }
-
-  // Resolve branch / provinceId
-  let provinceId: number | undefined;
-  if (query.branchId) {
-    provinceId = Number(query.branchId);
-  } else if (user?.branchId) {
-    provinceId = Number(user.branchId);
-  }
-
-  // Resolve dates: default to current month start and today if omitted
-  let fromDate =
-    query.paymentDateFrom || moment().startOf('month').format('YYYY-MM-DD');
-  let toDate = query.paymentDateTo || moment().format('YYYY-MM-DD');
-
-  if (moment(fromDate).isAfter(moment(toDate))) {
+  if (fromDate > toDate) {
     const temp = fromDate;
     fromDate = toDate;
     toDate = temp;
   }
 
   const status = query.status !== undefined ? query.status : 'SUCCESS';
-  const todayStr = moment().format('YYYY-MM-DD');
   const cacheTtl = toDate < todayStr ? PAST_CACHE_TTL : CURRENT_CACHE_TTL;
 
   // Cache lookup
-  const cacheKey = `supply_${provinceId || 'all'}_${fromDate}_${toDate}_${status || 'all'}`;
+  const cacheKey = `supply_${provinceKey}_${fromDate}_${toDate}_${status || 'all'}`;
   const cached = chartCache.get(cacheKey);
   if (cached && Date.now() - cached.cachedAt < cached.ttl) {
-    return cached.data;
+    return { ...cached.data, branchId: responseBranchId };
   }
 
   // In-flight deduplication
   const existingRequest = inFlightRequests.get(cacheKey);
   if (existingRequest) {
-    return existingRequest;
+    const data = await existingRequest;
+    return { ...data, branchId: responseBranchId };
   }
 
   const fetchPromise = (async (): Promise<SupplyChartPaymentResponse> => {
-    const baseParams: Record<string, string | number> = {
-      page: 1,
-      pageSize: PAGE_SIZE,
+    const baseFilterParams: Record<string, string | number> = {
       paymentDateFrom: fromDate,
       paymentDateTo: toDate,
     };
 
-    if (provinceId) {
-      baseParams.provinceId = provinceId;
-    }
     if (status) {
-      baseParams.status = status;
+      baseFilterParams.status = status;
     }
-
-    const headers = {
-      Authorization: `Bearer ${token}`,
-    };
 
     try {
-      const response = await paymentHttpClient.get<ExternalPaymentApiResponse>(
-        url,
-        {
-          params: baseParams,
-          headers,
-          timeout: 30000,
-        },
-      );
-
-      const firstItems: ExternalPaymentItem[] = Array.isArray(
-        response.data?.items,
-      )
-        ? response.data.items
-        : [];
-      const totalCount = Number(response.data?.totalCount) || firstItems.length;
-      const totalPages = Math.ceil(totalCount / PAGE_SIZE);
-
       const supplyMap = initSupplyMap();
+      const seenIds = new Set<number>();
       let totalAmountSum = 0;
       let totalTransactions = 0;
 
-      const firstAgg = aggregateItems(firstItems, supplyMap);
-      totalAmountSum += firstAgg.amountSum;
-      totalTransactions += firstAgg.txCount;
-
-      let hasIncompleteData = false;
-
-      if (totalPages > 1) {
-        if (totalPages > MAX_PAGES) {
-          console.warn(
-            `[supplyChartPayment] ${fromDate}..${toDate} has ${totalPages} pages (${totalCount} tx); capped at ${MAX_PAGES} pages.`,
-          );
-          hasIncompleteData = true;
-        }
-
-        const maxPages = Math.min(totalPages, MAX_PAGES);
-
-        for (
-          let startPage = 2;
-          startPage <= maxPages;
-          startPage += BATCH_SIZE
-        ) {
-          const endPage = Math.min(startPage + BATCH_SIZE - 1, maxPages);
-          const pagePromises: Promise<{
-            items: ExternalPaymentItem[];
-            failed: boolean;
-          }>[] = [];
-
-          for (let p = startPage; p <= endPage; p++) {
-            pagePromises.push(
-              fetchPageWithRetry(
-                url,
-                { ...baseParams, page: p, pageSize: PAGE_SIZE },
-                headers,
-              ),
-            );
+      const aggregateBatch = (items: ExternalPaymentItem[]) => {
+        for (const item of items) {
+          if (item.payment_id !== undefined && item.payment_id !== null) {
+            if (seenIds.has(item.payment_id)) continue;
+            seenIds.add(item.payment_id);
           }
 
-          const batchResults = await Promise.all(pagePromises);
-          for (const pageRes of batchResults) {
-            if (pageRes.failed) {
-              hasIncompleteData = true;
-              continue;
-            }
-            const agg = aggregateItems(pageRes.items, supplyMap);
-            totalAmountSum += agg.amountSum;
-            totalTransactions += agg.txCount;
+          const amount = parseAmount(item.paid_amount);
+          const supplyId = resolveSupplyId(item.supply_desc ?? item.supplyDesc);
+          if (!supplyId) continue;
+
+          const entry = supplyMap.get(supplyId);
+          if (entry) {
+            entry.totalAmount += amount;
+            entry.transactionCount += 1;
+            totalAmountSum += amount;
+            totalTransactions += 1;
           }
         }
-      }
+      };
+
+      const results = await Promise.all(
+        targetProvinceIds.map((provId) =>
+          streamProvincePages<ExternalPaymentItem>({
+            url,
+            baseFilterParams,
+            headers,
+            provinceId: provId,
+            pageSize: PAGE_SIZE,
+            batchSize: BATCH_SIZE,
+            maxPages: MAX_PAGES,
+            logContext: `supplyChartPayment ${fromDate}..${toDate}`,
+            onBatch: aggregateBatch,
+          }),
+        ),
+      );
+
+      const hasIncompleteData = results.some((r) => r.hasIncompleteData);
 
       const supplySummary: SupplySummaryItem[] = Array.from(
         supplyMap.values(),
@@ -383,7 +233,7 @@ export async function supplyChartPayment(
       }));
 
       const result: SupplyChartPaymentResponse = {
-        branchId: provinceId || null,
+        branchId: responseBranchId,
         paymentDateFrom: fromDate,
         paymentDateTo: toDate,
         totalAmount: Math.round(totalAmountSum * 100) / 100,
@@ -392,50 +242,23 @@ export async function supplyChartPayment(
       };
 
       if (!hasIncompleteData) {
-        storeCache(cacheKey, result, cacheTtl);
+        const cacheNow = Date.now();
+        chartCache.set(cacheKey, {
+          data: result,
+          cachedAt: cacheNow,
+          ttl: cacheTtl,
+        });
+        pruneExpiringCache(
+          chartCache,
+          MAX_CACHE_ENTRIES,
+          CURRENT_CACHE_TTL,
+          cacheNow,
+        );
       }
 
       return result;
     } catch (error: unknown) {
-      if (axios.isAxiosError(error) && error.response?.status === 404) {
-        const emptyResult: SupplyChartPaymentResponse = {
-          branchId: provinceId || null,
-          paymentDateFrom: fromDate,
-          paymentDateTo: toDate,
-          totalAmount: 0,
-          totalTransactions: 0,
-          supplySummary: Array.from(initSupplyMap().values()),
-        };
-        storeCache(cacheKey, emptyResult, cacheTtl);
-        return emptyResult;
-      }
-
-      if (axios.isAxiosError(error)) {
-        console.error(
-          'Error in supplyChartPayment from external API:',
-          error.response?.data || error.message,
-        );
-
-        if (error.response) {
-          const errBody =
-            (error.response.data as string | Record<string, unknown>) ||
-            'Failed to fetch transaction data';
-          throw new HttpException(
-            errBody,
-            error.response.status || HttpStatus.BAD_REQUEST,
-          );
-        }
-
-        throw new HttpException(
-          error.message || 'Internal Server Error',
-          HttpStatus.INTERNAL_SERVER_ERROR,
-        );
-      }
-
-      const message =
-        error instanceof Error ? error.message : 'Internal Server Error';
-      console.error('Error in supplyChartPayment:', message);
-      throw new HttpException(message, HttpStatus.INTERNAL_SERVER_ERROR);
+      handlePaymentApiError(error, 'supplyChartPayment');
     }
   })();
 

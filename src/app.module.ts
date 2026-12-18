@@ -50,6 +50,10 @@ import { ActivityModule } from './modules/activity/activity.module';
 import { TurnoffstatusModule } from './modules/turnoffstatus/turnoffstatus.module';
 import { EmergencystatusModule } from './modules/emergencystatus/emergencystatus.module';
 import { UserappModule } from './modules/userapp/userapp.module';
+import { SelectshareModule } from './modules/selectshare/selectshare.module';
+import { CategoryactModule } from './modules/categoryact/categoryact.module';
+import { ShareactivityModule } from './modules/shareactivity/shareactivity.module';
+import { SharecontentModule } from './modules/sharecontent/sharecontent.module';
 
 @Module({
   imports: [
@@ -99,6 +103,10 @@ import { UserappModule } from './modules/userapp/userapp.module';
     TurnoffstatusModule,
     EmergencystatusModule,
     UserappModule,
+    SelectshareModule,
+    CategoryactModule,
+    ShareactivityModule,
+    SharecontentModule,
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],

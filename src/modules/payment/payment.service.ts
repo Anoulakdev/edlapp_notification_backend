@@ -24,16 +24,12 @@ export class PaymentService {
     return findAllPayment(this.prisma, user, query);
   }
 
-  selectBranch(user: AuthUser, query: FindAllPaymentOptions) {
-    return findAllPayment(this.prisma, user, query);
-  }
-
   dayChart(user: AuthUser, query: DayChartPaymentOptions) {
-    return dayChartPayment(this.prisma, user, query);
+    return dayChartPayment(user, query);
   }
 
   monthChart(user: AuthUser, query: MonthChartPaymentOptions) {
-    return monthChartPayment(this.prisma, user, query);
+    return monthChartPayment(user, query);
   }
 
   branchChart(query: BranchChartPaymentOptions) {
@@ -41,6 +37,6 @@ export class PaymentService {
   }
 
   supplyChart(user: AuthUser, query: SupplyChartPaymentOptions) {
-    return supplyChartPayment(this.prisma, user, query);
+    return supplyChartPayment(user, query);
   }
 }

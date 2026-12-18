@@ -13,7 +13,17 @@ import { sendFCM } from '../../../fcm/fcm.service';
  * - Memory-safe token extraction and prompt garbage collection
  * - Concurrent FCM batch delivery (concurrency = 15)
  */
-async function broadcastActivityFCM(
+interface FcmTokenUser {
+  access_noti?: string | null;
+}
+
+interface FcmTokenApiResponse {
+  data?: FcmTokenUser[] | FcmTokenUser;
+  totalPages?: number;
+  access_noti?: string | null;
+}
+
+export async function broadcastActivityFCM(
   activityId: number,
   title: string,
   content: string,
@@ -24,7 +34,7 @@ async function broadcastActivityFCM(
     );
     const startTime = Date.now();
 
-    const response = await axios.get(
+    const response = await axios.get<FcmTokenApiResponse | FcmTokenUser[]>(
       `${process.env.EDLAPP_URL_API}/getfcmtoken`,
       {
         headers: {
@@ -36,7 +46,10 @@ async function broadcastActivityFCM(
       },
     );
 
-    const apiUsers = response.data?.data ?? response.data;
+    const responseData = response.data;
+    const apiUsers = Array.isArray(responseData)
+      ? responseData
+      : (responseData?.data ?? responseData);
     const tokenSet = new Set<string>();
 
     if (apiUsers) {
@@ -72,11 +85,15 @@ async function broadcastActivityFCM(
     }
 
     // Support pagination if the API returns paginated data (e.g. totalPages > 1)
-    if (response.data?.totalPages && response.data.totalPages > 1) {
-      const totalPages = response.data.totalPages;
+    if (
+      !Array.isArray(responseData) &&
+      responseData?.totalPages &&
+      responseData.totalPages > 1
+    ) {
+      const totalPages = responseData.totalPages;
       for (let p = 2; p <= totalPages; p++) {
         try {
-          const pageRes = await axios.get(
+          const pageRes = await axios.get<FcmTokenApiResponse | FcmTokenUser[]>(
             `${process.env.EDLAPP_URL_API}/getfcmtoken?page=${p}&limit=50000`,
             {
               headers: {
@@ -87,7 +104,10 @@ async function broadcastActivityFCM(
               maxBodyLength: Infinity,
             },
           );
-          const pageUsers = pageRes.data?.data ?? pageRes.data;
+          const pageData = pageRes.data;
+          const pageUsers = Array.isArray(pageData)
+            ? pageData
+            : (pageData?.data ?? pageData);
           if (Array.isArray(pageUsers)) {
             for (let i = 0; i < pageUsers.length; i++) {
               const token = pageUsers[i]?.access_noti
@@ -103,7 +123,6 @@ async function broadcastActivityFCM(
               }
             }
           }
-          pageRes.data = null;
         } catch (pageErr) {
           console.error(
             `[Activity #${activityId}] Failed to fetch page ${p} of tokens:`,
@@ -114,7 +133,7 @@ async function broadcastActivityFCM(
     }
 
     // Free raw response memory immediately
-    response.data = null;
+    (response as { data: unknown }).data = null;
 
     const fcmTokens = Array.from(tokenSet);
     tokenSet.clear(); // Free Set memory immediately
@@ -155,28 +174,69 @@ export async function createActivity(
   Docfilename: string,
 ) {
   try {
+    const uniqueShareIds = [...new Set(createActivityDto.selectShareIds ?? [])];
+
     const result = await prisma.activity.create({
       data: {
         title: createActivityDto.title,
         content: createActivityDto.content,
-        location: createActivityDto.location,
-        startDate: new Date(createActivityDto.startDate),
-        endDate: new Date(createActivityDto.endDate),
+        location: createActivityDto.location || null,
+        startDate: createActivityDto.startDate
+          ? new Date(createActivityDto.startDate)
+          : null,
+        endDate: createActivityDto.endDate
+          ? new Date(createActivityDto.endDate)
+          : null,
         actFile: Docfilename,
         facebookLink: createActivityDto.facebookLink || null,
+        categoryActId: createActivityDto.categoryActId ?? null,
         createdById: user.id,
+        ...(uniqueShareIds.length > 0
+          ? {
+              shareActivities: {
+                create: uniqueShareIds.map((selectShareId) => ({
+                  selectShareId,
+                })),
+              },
+            }
+          : {}),
+      },
+      include: {
+        categoryAct: {
+          select: {
+            id: true,
+            name: true,
+            actived: true,
+          },
+        },
+        shareActivities: {
+          include: {
+            selectShare: {
+              select: {
+                id: true,
+                name: true,
+              },
+            },
+          },
+        },
       },
     });
 
-    // 🚀 Run FCM broadcast in the background to prevent HTTP timeout
-    // and safely handle 500,000 - 1,000,000+ users without blocking the response.
-    setImmediate(() => {
-      broadcastActivityFCM(result.id, result.title, result.content).catch(
-        (err) => {
-          console.error('[Activity FCM] Unhandled background error:', err);
-        },
-      );
-    });
+    const shouldBroadcastFCM = result.shareActivities.some(
+      (sa) => sa.selectShare.id === 1,
+    );
+
+    if (shouldBroadcastFCM) {
+      // 🚀 Run FCM broadcast in the background to prevent HTTP timeout
+      // and safely handle 500,000 - 1,000,000+ users without blocking the response.
+      setImmediate(() => {
+        broadcastActivityFCM(result.id, result.title, result.content).catch(
+          (err) => {
+            console.error('[Activity FCM] Unhandled background error:', err);
+          },
+        );
+      });
+    }
 
     return result;
   } catch (error) {
