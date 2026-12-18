@@ -1,53 +1,63 @@
 import { PrismaService } from '../../../prisma/prisma.service';
-import {
-  BadRequestException,
-  HttpStatus,
-  NotFoundException,
-} from '@nestjs/common';
+import { HttpStatus, NotFoundException } from '@nestjs/common';
 import * as fs from 'fs';
 import * as path from 'path';
 
+async function deleteFileIfExists(folder: string, fileName: string) {
+  const filePath = path.resolve(
+    process.env.UPLOAD_BASE_PATH || '',
+    folder,
+    fileName,
+  );
+  try {
+    await fs.promises.unlink(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      console.error(`Error deleting ${folder} file (${fileName}):`, err);
+    }
+  }
+}
+
 export async function removeActivity(prisma: PrismaService, id: number) {
+  const activityId = Number(id);
   const activity = await prisma.activity.findUnique({
-    where: { id },
+    where: { id: activityId },
     include: {
-      _count: {
+      shareContents: {
         select: {
-          shareContents: true,
+          shareImg: true,
         },
       },
     },
   });
   if (!activity) throw new NotFoundException('activity not found');
 
-  if (activity._count.shareContents > 0) {
-    throw new BadRequestException(
-      'Cannot delete activity because it already has share records',
-    );
-  }
+  await prisma.$transaction(async (tx) => {
+    await tx.shareContent.deleteMany({
+      where: { activityId },
+    });
+    await tx.shareActivity.deleteMany({
+      where: { activityId },
+    });
+    await tx.activity.delete({
+      where: { id: activityId },
+    });
+  });
 
-  await prisma.$transaction([
-    prisma.shareActivity.deleteMany({
-      where: { activityId: id },
-    }),
-    prisma.activity.delete({
-      where: { id },
-    }),
-  ]);
+  const fileDeletes: Promise<void>[] = [];
 
   if (activity.actFile) {
-    const filePath = path.resolve(
-      process.env.UPLOAD_BASE_PATH || '',
-      'activity',
-      activity.actFile,
-    );
+    fileDeletes.push(deleteFileIfExists('activity', activity.actFile));
+  }
 
-    try {
-      await fs.promises.access(filePath, fs.constants.F_OK);
-      await fs.promises.unlink(filePath);
-    } catch (err) {
-      console.error('Error deleting image:', err);
+  for (const sc of activity.shareContents) {
+    if (sc.shareImg) {
+      fileDeletes.push(deleteFileIfExists('share', sc.shareImg));
     }
+  }
+
+  if (fileDeletes.length > 0) {
+    await Promise.all(fileDeletes);
   }
 
   return {
