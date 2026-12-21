@@ -1,7 +1,5 @@
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { NotiService } from './noti.service';
-import { CreateNotiDto } from './dto/create-noti.dto';
-import { UpdateNotiDto } from './dto/update-noti.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { RolesGuard } from '../auth/guards/roles.guard';

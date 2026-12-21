@@ -2,25 +2,26 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import { Prisma } from '../../../../generated/prisma/client';
 import moment from 'moment-timezone';
 
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 100;
+
+const parsePositiveInt = (val?: number | string): number | undefined => {
+  if (val === undefined || val === null || String(val).trim() === '') {
+    return undefined;
+  }
+  const num = Number(val);
+  if (!Number.isInteger(num) || num <= 0) {
+    return undefined;
+  }
+  return num;
+};
+
 const turnoffInclude = {
   province: true,
   district: true,
   voltage: true,
   turnoffStatus: true,
-  // turnoffAddresses: {
-  //   select: {
-  //     id: true,
-  //     districtId: true,
-  //     villageId: true,
-  //     userCount: true,
-  //     village: {
-  //       select: {
-  //         id: true,
-  //         village_name: true,
-  //       },
-  //     },
-  //   },
-  // },
 } satisfies Prisma.TurnoffDocInclude;
 
 const emergencyInclude = {
@@ -28,39 +29,12 @@ const emergencyInclude = {
   district: true,
   voltage: true,
   emergencyStatus: true,
-  // emergencyAddresses: {
-  //   select: {
-  //     id: true,
-  //     districtId: true,
-  //     villageId: true,
-  //     userCount: true,
-  //     village: {
-  //       select: {
-  //         id: true,
-  //         village_name: true,
-  //       },
-  //     },
-  //   },
-  // },
 } satisfies Prisma.EmergencyDocInclude;
 
 const cutpowerInclude = {
   province: true,
   district: true,
   voltage: true,
-  // cutpowerAddresses: {
-  //   select: {
-  //     id: true,
-  //     villageId: true,
-  //     userCount: true,
-  //     village: {
-  //       select: {
-  //         id: true,
-  //         village_name: true,
-  //       },
-  //     },
-  //   },
-  // },
 } satisfies Prisma.CutpowerDocInclude;
 
 type TurnoffDocItem = Prisma.TurnoffDocGetPayload<{
@@ -74,32 +48,85 @@ type CutpowerDocItem = Prisma.CutpowerDocGetPayload<{
 }>;
 
 const mapTurnoffDoc = (item: TurnoffDocItem) => ({
-  turnoff: {
-    ...item,
-    startDate: item.startDate
-      ? moment(item.startDate).format('YYYY-MM-DD')
-      : null,
-    endDate: item.endDate ? moment(item.endDate).format('YYYY-MM-DD') : null,
-  },
+  ...item,
+  startDate: item.startDate
+    ? moment(item.startDate).tz('Asia/Vientiane').format('YYYY-MM-DD')
+    : null,
+  endDate: item.endDate
+    ? moment(item.endDate).tz('Asia/Vientiane').format('YYYY-MM-DD')
+    : null,
+  createdAt: moment(item.createdAt).tz('Asia/Vientiane').format(),
+  updatedAt: moment(item.updatedAt).tz('Asia/Vientiane').format(),
 });
 
 const mapEmergencyDoc = (item: EmergencyDocItem) => ({
-  emergency: {
-    ...item,
-    emergencyDate: item.emergencyDate
-      ? moment(item.emergencyDate).tz('Asia/Vientiane').format('YYYY-MM-DD')
-      : null,
-  },
+  ...item,
+  emergencyDate: item.emergencyDate
+    ? moment(item.emergencyDate).tz('Asia/Vientiane').format('YYYY-MM-DD')
+    : null,
+  createdAt: moment(item.createdAt).tz('Asia/Vientiane').format(),
+  updatedAt: moment(item.updatedAt).tz('Asia/Vientiane').format(),
 });
 
 const mapCutpowerDoc = (item: CutpowerDocItem) => ({
-  cutpower: {
-    ...item,
-    cutpowerDate: item.cutpowerDate
-      ? moment(item.cutpowerDate).tz('Asia/Vientiane').format('YYYY-MM-DD')
-      : null,
-  },
+  ...item,
+  cutpowerDate: item.cutpowerDate
+    ? moment(item.cutpowerDate).tz('Asia/Vientiane').format('YYYY-MM-DD')
+    : null,
+  createdAt: moment(item.createdAt).tz('Asia/Vientiane').format(),
+  updatedAt: moment(item.updatedAt).tz('Asia/Vientiane').format(),
 });
+
+const buildTurnoffWhere = (
+  pId?: number,
+  dId?: number,
+  vId?: number,
+): Prisma.TurnoffDocWhereInput => {
+  const where: Prisma.TurnoffDocWhereInput = {};
+  if (pId) where.provinceId = pId;
+  if (dId) {
+    where.OR = [
+      { districtId: dId },
+      { turnoffAddresses: { some: { districtId: dId } } },
+    ];
+  }
+  if (vId) where.turnoffAddresses = { some: { villageId: vId } };
+  return where;
+};
+
+const buildEmergencyWhere = (
+  pId?: number,
+  dId?: number,
+  vId?: number,
+): Prisma.EmergencyDocWhereInput => {
+  const where: Prisma.EmergencyDocWhereInput = {};
+  if (pId) where.provinceId = pId;
+  if (dId) {
+    where.OR = [
+      { districtId: dId },
+      { emergencyAddresses: { some: { districtId: dId } } },
+    ];
+  }
+  if (vId) where.emergencyAddresses = { some: { villageId: vId } };
+  return where;
+};
+
+const buildCutpowerWhere = (
+  pId?: number,
+  dId?: number,
+  vId?: number,
+): Prisma.CutpowerDocWhereInput => {
+  const where: Prisma.CutpowerDocWhereInput = {};
+  if (pId) where.provinceId = pId;
+  if (dId) {
+    where.OR = [
+      { districtId: dId },
+      { cutpowerAddresses: { some: { village: { district: { id: dId } } } } },
+    ];
+  }
+  if (vId) where.cutpowerAddresses = { some: { villageId: vId } };
+  return where;
+};
 
 export async function FindDocumentAll(
   prisma: PrismaService,
@@ -110,29 +137,34 @@ export async function FindDocumentAll(
   page?: number,
   limit?: number,
 ) {
-  const notiType = typeNoti !== undefined ? Number(typeNoti) : undefined;
-  const hasPagination = page !== undefined && limit !== undefined;
-  const pageNum = Math.max(1, Number(page) || 1);
-  const limitNum = Math.min(100, Math.max(1, Number(limit) || 10));
+  const notiType = parsePositiveInt(typeNoti);
+  const hasPagination = page !== undefined || limit !== undefined;
+  const pageNum = parsePositiveInt(page) ?? DEFAULT_PAGE;
+  const limitNum = Math.min(
+    MAX_LIMIT,
+    parsePositiveInt(limit) ?? DEFAULT_LIMIT,
+  );
   const skip = (pageNum - 1) * limitNum;
   const take = limitNum;
 
-  const pId = provinceId ? Number(provinceId) : undefined;
-  const dId = districtId ? Number(districtId) : undefined;
-  const vId = villageId ? Number(villageId) : undefined;
+  const pId = parsePositiveInt(provinceId);
+  const dId = parsePositiveInt(districtId);
+  const vId = parsePositiveInt(villageId);
 
   // typeNoti = 1: TurnoffDoc (1 record per document)
   if (notiType === 1) {
-    const where: Prisma.TurnoffDocWhereInput = {};
-    if (pId) where.provinceId = pId;
-    if (dId) where.districtId = dId;
-    if (vId) where.turnoffAddresses = { some: { villageId: vId } };
+    const where = buildTurnoffWhere(pId, dId, vId);
+    const orderBy: Prisma.TurnoffDocOrderByWithRelationInput[] = [
+      { startDate: 'desc' },
+      { startTime: 'desc' },
+      { id: 'desc' },
+    ];
 
     if (hasPagination) {
       const [data, total] = await Promise.all([
         prisma.turnoffDoc.findMany({
           where,
-          orderBy: [{ startDate: 'desc' }, { startTime: 'desc' }],
+          orderBy,
           include: turnoffInclude,
           skip,
           take,
@@ -151,8 +183,9 @@ export async function FindDocumentAll(
 
     const data = await prisma.turnoffDoc.findMany({
       where,
-      orderBy: [{ startDate: 'desc' }, { startTime: 'desc' }],
+      orderBy,
       include: turnoffInclude,
+      take: MAX_LIMIT,
     });
 
     return {
@@ -162,16 +195,18 @@ export async function FindDocumentAll(
 
   // typeNoti = 2: EmergencyDoc (1 record per document)
   if (notiType === 2) {
-    const where: Prisma.EmergencyDocWhereInput = {};
-    if (pId) where.provinceId = pId;
-    if (dId) where.districtId = dId;
-    if (vId) where.emergencyAddresses = { some: { villageId: vId } };
+    const where = buildEmergencyWhere(pId, dId, vId);
+    const orderBy: Prisma.EmergencyDocOrderByWithRelationInput[] = [
+      { emergencyDate: 'desc' },
+      { startTime: 'desc' },
+      { id: 'desc' },
+    ];
 
     if (hasPagination) {
       const [data, total] = await Promise.all([
         prisma.emergencyDoc.findMany({
           where,
-          orderBy: [{ emergencyDate: 'desc' }, { startTime: 'desc' }],
+          orderBy,
           include: emergencyInclude,
           skip,
           take,
@@ -190,8 +225,9 @@ export async function FindDocumentAll(
 
     const data = await prisma.emergencyDoc.findMany({
       where,
-      orderBy: [{ emergencyDate: 'desc' }, { startTime: 'desc' }],
+      orderBy,
       include: emergencyInclude,
+      take: MAX_LIMIT,
     });
 
     return {
@@ -201,16 +237,17 @@ export async function FindDocumentAll(
 
   // typeNoti = 3: CutpowerDoc (1 record per document)
   if (notiType === 3) {
-    const where: Prisma.CutpowerDocWhereInput = {};
-    if (pId) where.provinceId = pId;
-    if (dId) where.districtId = dId;
-    if (vId) where.cutpowerAddresses = { some: { villageId: vId } };
+    const where = buildCutpowerWhere(pId, dId, vId);
+    const orderBy: Prisma.CutpowerDocOrderByWithRelationInput[] = [
+      { cutpowerDate: 'desc' },
+      { id: 'desc' },
+    ];
 
     if (hasPagination) {
       const [data, total] = await Promise.all([
         prisma.cutpowerDoc.findMany({
           where,
-          orderBy: { cutpowerDate: 'desc' },
+          orderBy,
           include: cutpowerInclude,
           skip,
           take,
@@ -229,8 +266,9 @@ export async function FindDocumentAll(
 
     const data = await prisma.cutpowerDoc.findMany({
       where,
-      orderBy: { cutpowerDate: 'desc' },
+      orderBy,
       include: cutpowerInclude,
+      take: MAX_LIMIT,
     });
 
     return {
@@ -239,44 +277,37 @@ export async function FindDocumentAll(
   }
 
   // Fallback: If typeNoti is not specified (return all 3 document lists, 1 record per doc)
-  const whereTurnoff: Prisma.TurnoffDocWhereInput = {};
-  const whereEmergency: Prisma.EmergencyDocWhereInput = {};
-  const whereCutpower: Prisma.CutpowerDocWhereInput = {};
-
-  if (pId) {
-    whereTurnoff.provinceId = pId;
-    whereEmergency.provinceId = pId;
-    whereCutpower.provinceId = pId;
-  }
-  if (dId) {
-    whereTurnoff.districtId = dId;
-    whereEmergency.districtId = dId;
-    whereCutpower.districtId = dId;
-  }
-  if (vId) {
-    whereTurnoff.turnoffAddresses = { some: { villageId: vId } };
-    whereEmergency.emergencyAddresses = { some: { villageId: vId } };
-    whereCutpower.cutpowerAddresses = { some: { villageId: vId } };
-  }
+  const whereTurnoff = buildTurnoffWhere(pId, dId, vId);
+  const whereEmergency = buildEmergencyWhere(pId, dId, vId);
+  const whereCutpower = buildCutpowerWhere(pId, dId, vId);
+  const fallbackSkip = hasPagination ? skip : 0;
+  const fallbackTake = hasPagination ? take : MAX_LIMIT;
 
   const [turnoffDocs, emergencyDocs, cutpowerDocs] = await Promise.all([
     prisma.turnoffDoc.findMany({
       where: whereTurnoff,
-      orderBy: [{ startDate: 'desc' }, { startTime: 'desc' }],
+      orderBy: [{ startDate: 'desc' }, { startTime: 'desc' }, { id: 'desc' }],
       include: turnoffInclude,
-      ...(hasPagination ? { skip, take } : {}),
+      skip: fallbackSkip,
+      take: fallbackTake,
     }),
     prisma.emergencyDoc.findMany({
       where: whereEmergency,
-      orderBy: [{ emergencyDate: 'desc' }, { startTime: 'desc' }],
+      orderBy: [
+        { emergencyDate: 'desc' },
+        { startTime: 'desc' },
+        { id: 'desc' },
+      ],
       include: emergencyInclude,
-      ...(hasPagination ? { skip, take } : {}),
+      skip: fallbackSkip,
+      take: fallbackTake,
     }),
     prisma.cutpowerDoc.findMany({
       where: whereCutpower,
-      orderBy: { cutpowerDate: 'desc' },
+      orderBy: [{ cutpowerDate: 'desc' }, { id: 'desc' }],
       include: cutpowerInclude,
-      ...(hasPagination ? { skip, take } : {}),
+      skip: fallbackSkip,
+      take: fallbackTake,
     }),
   ]);
 
