@@ -863,8 +863,8 @@ model UserCheckin {
 
 model ShareContent {
   id            Int         @id @default(autoincrement())
-  content       String      @db.Text
-  shareImg      String      @db.VarChar(255)
+  content       String?     @db.Text
+  shareImg      String?     @db.VarChar(255)
   activityId    Int
   activity      Activity    @relation(fields: [activityId], references: [id])
   userCheckinId Int

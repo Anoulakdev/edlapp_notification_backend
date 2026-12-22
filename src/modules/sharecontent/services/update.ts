@@ -35,12 +35,11 @@ export async function updateSharecontent(
     throw new NotFoundException('sharecontent not found');
   }
 
-  const oldFile = existing.shareImg || '';
+  const oldFile = existing.shareImg ?? null;
   const isNewFile = Boolean(
     updateSharecontentDto.shareImg &&
     updateSharecontentDto.shareImg !== oldFile,
   );
-  const nextFile = isNewFile ? updateSharecontentDto.shareImg! : oldFile;
 
   try {
     if (updateSharecontentDto.activityId !== undefined) {
@@ -98,7 +97,7 @@ export async function updateSharecontent(
             updateSharecontentDto.content !== undefined
               ? updateSharecontentDto.content
               : undefined,
-          shareImg: nextFile,
+          ...(isNewFile ? { shareImg: updateSharecontentDto.shareImg } : {}),
           activityId:
             updateSharecontentDto.activityId !== undefined
               ? updateSharecontentDto.activityId

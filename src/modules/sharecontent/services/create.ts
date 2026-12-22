@@ -25,7 +25,7 @@ async function deleteUploadedFile(filename?: string) {
 export async function createSharecontent(
   prisma: PrismaService,
   createSharecontentDto: CreateSharecontentDto,
-  shareImgFilename: string,
+  shareImgFilename?: string,
 ) {
   const {
     content,
@@ -67,8 +67,8 @@ export async function createSharecontent(
 
       return tx.shareContent.create({
         data: {
-          content,
-          shareImg: shareImgFilename,
+          content: content ?? null,
+          shareImg: shareImgFilename ?? null,
           activityId,
           userCheckinId,
         },

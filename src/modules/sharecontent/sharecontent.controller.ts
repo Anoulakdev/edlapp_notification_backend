@@ -9,7 +9,6 @@ import {
   Query,
   UseInterceptors,
   UploadedFile,
-  BadRequestException,
   UseGuards,
   ParseIntPipe,
 } from '@nestjs/common';
@@ -31,15 +30,13 @@ export class SharecontentController {
   @UseInterceptors(FileInterceptor('shareImg', multerConfig('share')))
   @Roles(7)
   create(
-    @UploadedFile() shareImg: Express.Multer.File,
+    @UploadedFile() shareImg: Express.Multer.File | undefined,
     @Body() createSharecontentDto: CreateSharecontentDto,
   ) {
-    if (!shareImg) {
-      throw new BadRequestException('shareImg is required');
+    const shareImgFilename = shareImg?.filename;
+    if (shareImgFilename) {
+      createSharecontentDto.shareImg = shareImgFilename;
     }
-
-    const shareImgFilename = shareImg.filename;
-    createSharecontentDto.shareImg = shareImgFilename;
 
     return this.sharecontentService.create(
       createSharecontentDto,
@@ -91,7 +88,7 @@ export class SharecontentController {
   @Roles(7)
   update(
     @Param('id', ParseIntPipe) id: number,
-    @UploadedFile() shareImg: Express.Multer.File,
+    @UploadedFile() shareImg: Express.Multer.File | undefined,
     @Body() updateSharecontentDto: UpdateSharecontentDto,
   ) {
     if (shareImg) {

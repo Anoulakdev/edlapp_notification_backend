@@ -21,7 +21,7 @@ export class SharecontentService {
 
   create(
     createSharecontentDto: CreateSharecontentDto,
-    shareImgFilename: string,
+    shareImgFilename?: string,
   ) {
     return createSharecontent(
       this.prisma,
